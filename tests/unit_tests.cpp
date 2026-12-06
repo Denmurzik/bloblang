@@ -75,6 +75,7 @@ void TestConfigDefaults() {
     CHECK(def.show_on_focus == true);
     CHECK(def.show_caps_lock == true);
     CHECK(def.mouse_fallback == true);
+    CHECK(def.show_tray_icon == true);
     CHECK(def.use_theme_accent == true);
     CHECK(def.custom_accent_hex.empty());
     CHECK(def.custom_labels.empty());
@@ -90,6 +91,7 @@ void TestConfigDefaults() {
     CHECK(parsed.show_on_focus == def.show_on_focus);
     CHECK(parsed.show_caps_lock == def.show_caps_lock);
     CHECK(parsed.mouse_fallback == def.mouse_fallback);
+    CHECK(parsed.show_tray_icon == def.show_tray_icon);
     CHECK(parsed.use_theme_accent == def.use_theme_accent);
     CHECK(parsed.custom_accent_hex.empty());
     CHECK(parsed.custom_labels.empty());
@@ -111,6 +113,7 @@ void TestConfigParseTomlFull() {
         "show_on_focus = false # comment\n"
         "show_caps_lock = false\n"
         "mouse_fallback = true\n"
+        "show_tray_icon = false\n"
         "use_theme_accent = false\n"
         "custom_accent_hex = \"#0078D4\" # hash inside quotes must stay\n"
         "\n"
@@ -130,6 +133,7 @@ void TestConfigParseTomlFull() {
     CHECK(cfg.show_on_focus == false);
     CHECK(cfg.show_caps_lock == false);
     CHECK(cfg.mouse_fallback == true);
+    CHECK(cfg.show_tray_icon == false);
     CHECK(cfg.use_theme_accent == false);
     CHECK(cfg.custom_accent_hex == L"#0078D4");
 
@@ -217,6 +221,7 @@ void TestConfigSerializeRoundTrip() {
     orig.show_on_focus = false;
     orig.show_caps_lock = true;
     orig.mouse_fallback = false;
+    orig.show_tray_icon = false;
     orig.use_theme_accent = false;
     orig.custom_accent_hex = L"#107C10";
     orig.custom_labels[0x0409] = L"US";
@@ -237,6 +242,7 @@ void TestConfigSerializeRoundTrip() {
     CHECK(rt.show_on_focus == orig.show_on_focus);
     CHECK(rt.show_caps_lock == orig.show_caps_lock);
     CHECK(rt.mouse_fallback == orig.mouse_fallback);
+    CHECK(rt.show_tray_icon == orig.show_tray_icon);
     CHECK(rt.use_theme_accent == orig.use_theme_accent);
     CHECK(rt.custom_accent_hex == orig.custom_accent_hex);
     CHECK(rt.custom_labels == orig.custom_labels);

@@ -4,6 +4,8 @@
 
 BlobLang displays a crisp, non-intrusive rounded capsule right beside the active text caret whenever you switch keyboard layouts or focus an editable text field — automatically tinted with your live Windows 11 theme accent color.
 
+![BlobLang preview](assets/preview.png)
+
 [Русский обзор](#русский-краткий-обзор) • [Features](#features) • [Usage & System Tray](#usage--system-tray) • [Configuration](#configuration) • [Build from Source](#build-from-source)
 
 ---
@@ -11,6 +13,7 @@ BlobLang displays a crisp, non-intrusive rounded capsule right beside the active
 ## Features
 
 - **macOS Sonoma Caret Pill:** Displays uppercase native-script 2-letter layout labels (`EN`, `РУ`, `УК`, `DE`, `FR`, `ES`, etc.) right beneath the active text caret, flipping cleanly above the caret near screen edges.
+- **Standard & Third-Party Layout Switchers:** Instantaneous detection across Windows built-in shortcuts (`Win+Space`, `Alt+Shift`, `Ctrl+Shift`), the Windows taskbar language switcher, and third-party switchers including **Punto Switcher** (Left Ctrl / Right Ctrl / Shift tap, Pause / Scroll Lock, and automatic word-switch), **AutoHotkey**, and Caramba Switcher — while maintaining 0% idle CPU.
 - **Persistent Caps Lock (`⇪`) Indicator:** While Caps Lock is active inside an editable text field, a crisp GDI+ vector `⇪` pill stays anchored beside the caret and smoothly tracks typing; switching layouts temporarily shows the layout code before returning to `⇪`.
 - **Universal Caret Tracking:** Multi-layer caret resolution across classic and modern Windows apps without stealing focus or blocking mouse/keyboard input:
   1. **Win32 `GetGUIThreadInfo`** (Notepad, Explorer rename, classic Win32 / RichEdit controls)
@@ -31,8 +34,9 @@ BlobLang displays a crisp, non-intrusive rounded capsule right beside the active
 - **Мгновенный отклик, минимум ОЗУ (`~6.5 МБ` Private) и 0% CPU в простое:** чистый C++20 + Win32 + нативный GDI+ (`PixelFormat32bppPARGB` + `UpdateLayeredWindow`) + UI Automation, без тяжёлого стека Direct2D/D3D11 и без фонового поллинга.
 - **Один портативный файл (`~390 КБ`):** `BlobLang.exe` не требует установки, сторонних рантаймов или внешних DLL.
 - **Работает везде:** поддержка классических Win32-окон, браузеров (Chrome, Edge), Electron-приложений (VS Code, Telegram, Discord), WinUI 3 и нового Блокнота Windows 11.
+- **Полная совместимость с Punto Switcher и сторонними переключателями:** мгновенно реагирует как на стандартные хоткеи Windows (`Win+Space`, `Alt+Shift`, `Ctrl+Shift`) и клик по языковой панели, так и на **Punto Switcher** (переключение по Left Ctrl / Right Ctrl / Shift, автопереключение слов на лету), **AutoHotkey** и аналоги.
 - **Умный режим Caps Lock (`⇪`):** пока включён Caps Lock в поле ввода текста, векторная пилюля `⇪` плавно следует за кареткой и скрывается при выходе из текстового поля или выключении Caps Lock.
-- **Меню в системном трее и `config.toml`:** быстрое управление паузой, автозапуском с Windows, индикатором Caps Lock, показом у курсора мыши и гибкой настройкой внешнего вида и подписей раскладок.
+- **Меню в системном трее и `config.toml`:** быстрое управление паузой, автозапуском с Windows, скрытием иконки в трее (повторный запуск `BlobLang.exe` мгновенно возвращает скрытую иконку), индикатором Caps Lock, показом у курсора мыши и гибкой настройкой внешнего вида и подписей раскладок.
 
 ---
 
@@ -46,6 +50,7 @@ BlobLang runs quietly in the Windows notification area (system tray) with a dyna
 - **Start with Windows (`Автозапуск с Windows`):** Toggle per-user startup (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\BlobLang`).
 - **Caps Lock Indicator (`Индикатор Caps Lock (⇪)`):** Enable or disable the `⇪` indicator.
 - **Mouse Cursor Fallback (`Показывать у курсора мыши`):** Show the pill near the mouse pointer when switching layouts or toggling Caps Lock outside an editable text field.
+- **Hide Tray Icon (`Скрыть иконку в трее`):** Hide the notification area icon (`show_tray_icon = false` in `config.toml`) for a completely invisible background setup. Launching `BlobLang.exe` again while it is already running with a hidden tray icon automatically restores the tray icon and saves `show_tray_icon = true`.
 - **Open / Reload `config.toml`:** Generate (if missing), edit, and hot-reload settings without restarting.
 
 ---
@@ -71,6 +76,8 @@ offset_y_dip = 4.0           # Vertical gap from caret (-200.0..200.0)
 show_on_focus = true         # Show layout pill when focusing a new editable text field
 show_caps_lock = true        # Show persistent ⇪ pill while Caps Lock is ON in text fields
 mouse_fallback = true        # Fall back to mouse cursor on explicit toggle when no caret exists
+# Set to false to hide the tray icon (re-launch BlobLang.exe to restore it)
+show_tray_icon = true        # Show icon in Windows notification area (system tray)
 
 # Theme
 use_theme_accent = true      # Use live Windows 11 system accent color
@@ -113,6 +120,7 @@ custom_accent_hex = ""       # Custom hex color (e.g. "#0078D4") when use_theme_
 
 ```text
 bloblang/
+├── assets/              # Live Windows 11 preview screenshot
 ├── build.ps1            # Build, dependency verification, and test runner script
 ├── docs/                # Architecture & module interface specifications
 ├── res/                 # Win11 Per-Monitor DPI v2 manifest & version resources

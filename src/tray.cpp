@@ -257,9 +257,7 @@ TrayIcon::~TrayIcon() {
 
 bool TrayIcon::Init(HWND owner_hwnd, const ThemeColors& theme, const std::wstring& label, bool paused) {
     if (!impl_ || !owner_hwnd) return false;
-    if (impl_->added) {
-        Shutdown();
-    }
+    Shutdown();
 
     impl_->owner_hwnd = owner_hwnd;
 
@@ -286,8 +284,8 @@ void TrayIcon::Shutdown() {
         nid.hWnd   = impl_->owner_hwnd;
         nid.uID    = kTrayIconId;
         Shell_NotifyIconW(NIM_DELETE, &nid);
-        impl_->added = false;
     }
+    impl_->added = false;
 
     if (impl_->icon) {
         DestroyIcon(impl_->icon);
@@ -338,6 +336,7 @@ void TrayIcon::ShowContextMenu(HWND owner_hwnd, bool paused, bool autostart, boo
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_OPEN_CONFIG, L"Открыть config.toml");
     AppendMenuW(menu, MF_STRING, IDM_RELOAD_CONFIG, L"Перезагрузить настройки");
+    AppendMenuW(menu, MF_STRING, IDM_HIDE_TRAY, L"Скрыть иконку в трее");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_EXIT, L"Выход");
 

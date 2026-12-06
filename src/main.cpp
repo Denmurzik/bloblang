@@ -18,20 +18,21 @@
 namespace bloblang {
 namespace {
 
-inline constexpr wchar_t kOwnerWindowClass[] = L"BlobLang_OwnerWindow";
-
 enum TimerId : UINT_PTR {
     IDT_ANIM           = 1,
     IDT_LAYOUT_POLL    = 2,
     IDT_CAPS_CHECK     = 3,
     IDT_CAPS_RETURN    = 4,
     IDT_FOCUS_DEBOUNCE = 5,
+    IDT_LAYOUT_WATCH   = 6,
 };
 
-// Delayed checks at 45ms, 150ms (45+105), 300ms (150+150) after a layout chord.
-inline constexpr UINT kLayoutPollStepsMs[] = {45, 105, 150};
-inline constexpr int kLayoutPollStepCount  = 3;
-inline constexpr int kFocusMoveThresholdPx = 40;
+// Delayed checks at 30ms, 100ms (30+70), 220ms (100+120) after a layout trigger.
+inline constexpr UINT kLayoutPollStepsMs[]      = {30, 70, 120};
+inline constexpr int kLayoutPollStepCount       = 3;
+inline constexpr UINT kLayoutWatchIntervalMs    = 150;
+inline constexpr DWORD kLayoutWatchIdleTimeoutMs = 5000;
+inline constexpr int kFocusMoveThresholdPx      = 40;
 
 class BlobLangApp {
 public:
@@ -74,14 +75,18 @@ public:
         }
 
         msg_taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
+        msg_restore_tray_    = RegisterWindowMessageW(kRestoreTrayMsgName);
 
         hooks_.Start(hwnd_);
 
-        HWND fg        = nullptr;
-        current_hkl_   = hooks_.GetCurrentForegroundHkl(&fg);
-        current_label_ = ResolveLayoutLabel(current_hkl_, cfg_);
+        HWND fg           = nullptr;
+        current_hkl_      = hooks_.GetCurrentForegroundHkl(&fg);
+        current_hkl_hwnd_ = fg;
+        current_label_    = ResolveLayoutLabel(current_hkl_, cfg_);
 
-        tray_.Init(hwnd_, theme_, current_label_, paused_);
+        if (cfg_.show_tray_icon) {
+            tray_.Init(hwnd_, theme_, current_label_, paused_);
+        }
         return true;
     }
 
@@ -133,7 +138,17 @@ private:
 
     LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (msg_taskbar_created_ != 0 && msg == msg_taskbar_created_) {
-            tray_.OnTaskbarCreated(theme_, current_label_, paused_);
+            if (cfg_.show_tray_icon) {
+                tray_.OnTaskbarCreated(theme_, current_label_, paused_);
+            }
+            return 0;
+        }
+        if (msg_restore_tray_ != 0 && msg == msg_restore_tray_) {
+            if (!cfg_.show_tray_icon) {
+                cfg_.show_tray_icon = true;
+                SaveConfig(config_path_, cfg_);
+                tray_.Init(hwnd_, theme_, current_label_, paused_);
+            }
             return 0;
         }
 
@@ -143,6 +158,7 @@ private:
                 return 0;
 
             case WM_APP_LAYOUT_CHANGE:
+                ArmLayoutWatch();
                 OnLayoutChangeMsg(wParam);
                 return 0;
 
@@ -151,10 +167,12 @@ private:
                 return 0;
 
             case WM_APP_FOCUS_CHANGE:
+                ArmLayoutWatch();
                 SetTimer(hwnd_, IDT_FOCUS_DEBOUNCE, 45, nullptr);
                 return 0;
 
             case WM_APP_CARET_MOVED:
+                ArmLayoutWatch();
                 OnCaretMoved();
                 return 0;
 
@@ -217,10 +235,26 @@ private:
         layout_poll_step_ = 0;
     }
 
+    void ArmLayoutWatch() {
+        if (hwnd_ && !layout_watch_active_) {
+            if (SetTimer(hwnd_, IDT_LAYOUT_WATCH, kLayoutWatchIntervalMs, nullptr) != 0) {
+                layout_watch_active_ = true;
+            }
+        }
+    }
+
+    void StopLayoutWatch() {
+        if (hwnd_ && layout_watch_active_) {
+            KillTimer(hwnd_, IDT_LAYOUT_WATCH);
+            layout_watch_active_ = false;
+        }
+    }
+
     void StopAllTimers() {
         if (!hwnd_) return;
         StopAnimTimer();
         StopLayoutPollTimer();
+        StopLayoutWatch();
         KillTimer(hwnd_, IDT_CAPS_CHECK);
         KillTimer(hwnd_, IDT_CAPS_RETURN);
         KillTimer(hwnd_, IDT_FOCUS_DEBOUNCE);
@@ -271,8 +305,29 @@ private:
                 OnFocusDebounced();
                 break;
 
+            case IDT_LAYOUT_WATCH:
+                OnLayoutWatchTick();
+                break;
+
             default:
                 break;
+        }
+    }
+
+    void OnLayoutWatchTick() {
+        LASTINPUTINFO lii{};
+        lii.cbSize = sizeof(lii);
+        if (GetLastInputInfo(&lii) &&
+            (GetTickCount() - lii.dwTime) > kLayoutWatchIdleTimeoutMs) {
+            StopLayoutWatch();
+            return;
+        }
+
+        HWND fg       = nullptr;
+        const HKL hkl = hooks_.GetCurrentForegroundHkl(&fg);
+        if (hkl != nullptr && hkl != current_hkl_ &&
+            fg != nullptr && fg == current_hkl_hwnd_) {
+            CheckAndHandleLayoutChange();
         }
     }
 
@@ -293,10 +348,16 @@ private:
         if (!hkl || hkl == current_hkl_) {
             return false;
         }
+        if (current_hkl_hwnd_ != nullptr && fg != current_hkl_hwnd_) {
+            return false;
+        }
 
-        current_hkl_   = hkl;
-        current_label_ = ResolveLayoutLabel(hkl, cfg_);
-        tray_.UpdateVisual(theme_, current_label_, paused_);
+        current_hkl_      = hkl;
+        current_hkl_hwnd_ = fg;
+        current_label_    = ResolveLayoutLabel(hkl, cfg_);
+        if (cfg_.show_tray_icon) {
+            tray_.UpdateVisual(theme_, current_label_, paused_);
+        }
 
         if (paused_) {
             return true;
@@ -370,11 +431,14 @@ private:
     void OnFocusDebounced() {
         HWND fg           = nullptr;
         const HKL hkl     = hooks_.GetCurrentForegroundHkl(&fg);
+        current_hkl_hwnd_ = fg;
         bool hkl_changed  = false;
         if (hkl && hkl != current_hkl_) {
             current_hkl_   = hkl;
             current_label_ = ResolveLayoutLabel(hkl, cfg_);
-            tray_.UpdateVisual(theme_, current_label_, paused_);
+            if (cfg_.show_tray_icon) {
+                tray_.UpdateVisual(theme_, current_label_, paused_);
+            }
             hkl_changed = true;
         }
 
@@ -453,16 +517,26 @@ private:
     void RefreshTheme() {
         theme_ = LoadThemeColors(cfg_);
         renderer_.SetTheme(theme_);
-        tray_.UpdateVisual(theme_, current_label_, paused_);
+        if (cfg_.show_tray_icon) {
+            tray_.UpdateVisual(theme_, current_label_, paused_);
+        }
     }
 
     void ReloadConfig() {
-        cfg_   = LoadConfig(config_path_);
-        theme_ = LoadThemeColors(cfg_);
+        const bool prev_show_tray = cfg_.show_tray_icon;
+        cfg_                      = LoadConfig(config_path_);
+        theme_                    = LoadThemeColors(cfg_);
         renderer_.SetConfig(cfg_);
         renderer_.SetTheme(theme_);
         current_label_ = ResolveLayoutLabel(current_hkl_, cfg_);
-        tray_.UpdateVisual(theme_, current_label_, paused_);
+
+        if (cfg_.show_tray_icon && !prev_show_tray) {
+            tray_.Init(hwnd_, theme_, current_label_, paused_);
+        } else if (!cfg_.show_tray_icon && prev_show_tray) {
+            tray_.Shutdown();
+        } else if (cfg_.show_tray_icon) {
+            tray_.UpdateVisual(theme_, current_label_, paused_);
+        }
 
         if (!cfg_.show_caps_lock && persistent_caps_active_) {
             KillTimer(hwnd_, IDT_CAPS_RETURN);
@@ -495,7 +569,9 @@ private:
                     renderer_.Hide(true);
                     StopAnimTimer();
                 }
-                tray_.UpdateVisual(theme_, current_label_, paused_);
+                if (cfg_.show_tray_icon) {
+                    tray_.UpdateVisual(theme_, current_label_, paused_);
+                }
                 break;
 
             case IDM_AUTOSTART:
@@ -534,6 +610,12 @@ private:
                 ReloadConfig();
                 break;
 
+            case IDM_HIDE_TRAY:
+                cfg_.show_tray_icon = false;
+                SaveConfig(config_path_, cfg_);
+                tray_.Shutdown();
+                break;
+
             case IDM_EXIT:
                 if (hwnd_) {
                     DestroyWindow(hwnd_);
@@ -545,9 +627,10 @@ private:
         }
     }
 
-    HINSTANCE hinst_         = nullptr;
-    HWND hwnd_               = nullptr;
+    HINSTANCE hinst_          = nullptr;
+    HWND hwnd_                = nullptr;
     UINT msg_taskbar_created_ = 0;
+    UINT msg_restore_tray_    = 0;
 
     std::wstring config_path_;
     Config cfg_{};
@@ -558,10 +641,12 @@ private:
     InputHooks hooks_;
     TrayIcon tray_;
 
-    HKL current_hkl_ = nullptr;
+    HKL current_hkl_       = nullptr;
+    HWND current_hkl_hwnd_ = nullptr;
     std::wstring current_label_;
     bool paused_                 = false;
     bool anim_timer_active_      = false;
+    bool layout_watch_active_    = false;
     bool persistent_caps_active_ = false;
     int layout_poll_step_        = 0;
 
@@ -581,6 +666,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         return 1;
     }
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (HWND existing = FindWindowW(bloblang::kOwnerWindowClass, nullptr)) {
+            const UINT restore_msg = RegisterWindowMessageW(bloblang::kRestoreTrayMsgName);
+            if (restore_msg != 0) {
+                PostMessageW(existing, restore_msg, 0, 0);
+            }
+        }
         CloseHandle(single_mutex);
         return 0;
     }

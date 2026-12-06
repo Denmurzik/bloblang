@@ -13,7 +13,7 @@ Build a super-fast, minimal-resource native Windows 11 utility (`BlobLang.exe`) 
 
 ### 2.1 Triggers & Visibility
 1. **Keyboard layout pill** (e.g. `EN`, `РУ`, `УК`, `DE`):
-   - Shows immediately when the keyboard layout changes (`HKL` changes on foreground thread).
+   - Shows immediately when the keyboard layout changes (`HKL` changes on foreground thread) — covering standard Windows shortcuts (`Win+Space`, `Alt+Shift`, `Ctrl+Shift`), taskbar switcher clicks, and third-party layout switchers (Punto Switcher on Left/Right Ctrl, Shift, Pause/Scroll Lock, and mid-typing auto-switch; AutoHotkey; etc.) with 0% idle CPU.
    - Shows when focusing a **new editable text field** (when focus moves to a different editable control / window with an active text caret; does NOT spam on clicking buttons/links/non-text UI).
    - Smooth fade-in (`fade_in_ms = 90`), holds for `display_duration_ms = 1500`, smooth fade-out (`fade_out_ms = 180`).
 2. **Caps Lock pill** (`⇪` crisp GDI+ vector icon):
@@ -63,8 +63,9 @@ Matches the macOS Sonoma pill screenshot (`EN` / `РУ` bold white text inside a
     6. Separator
     7. `Открыть config.toml` (creates default if missing, opens via `ShellExecuteW`)
     8. `Перезагрузить config.toml`
-    9. Separator
-    10. `Выход`
+    9. `Скрыть иконку в трее` (hides tray icon and saves `show_tray_icon = false`; re-launching `BlobLang.exe` while already running signals the running instance via `BlobLang_RestoreTray` to restore the tray icon and save `show_tray_icon = true`)
+    10. Separator
+    11. `Выход`
 - **Config file (`config.toml`):**
   - Located beside `BlobLang.exe` (falls back to `%APPDATA%\BlobLang\config.toml` if exe directory is not writable).
   - Keys:
@@ -78,6 +79,7 @@ Matches the macOS Sonoma pill screenshot (`EN` / `РУ` bold white text inside a
     - `show_on_focus = true`
     - `show_caps_lock = true`
     - `mouse_fallback = true`
+    - `show_tray_icon = true`
     - `use_theme_accent = true`
     - `custom_accent_hex = ""`
     - `[labels]` section mapping hex LANGID/HKL (e.g., `0419 = "РУ"`, `0409 = "EN"`).

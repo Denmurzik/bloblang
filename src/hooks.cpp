@@ -6,9 +6,10 @@ namespace bloblang {
 
 namespace {
 
-constexpr uint64_t kKeyCaretThrottleMs     = 35;
-constexpr uint64_t kCaretEventThrottleMs   = 25;
-constexpr uint64_t kNameChangeThrottleMs   = 50;
+constexpr uint64_t kKeyCaretThrottleMs        = 35;
+constexpr uint64_t kSwitcherKeyDownThrottleMs = 40;
+constexpr uint64_t kCaretEventThrottleMs      = 25;
+constexpr uint64_t kNameChangeThrottleMs      = 50;
 
 inline bool IsKeyDownAsync(int vk) {
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -30,9 +31,15 @@ inline bool IsWinVk(DWORD vk) {
     return vk == VK_LWIN || vk == VK_RWIN;
 }
 
+inline bool IsSingleKeySwitcherVk(DWORD vk) {
+    return IsCtrlVk(vk) || IsShiftVk(vk) || IsAltVk(vk) || IsWinVk(vk) ||
+           vk == VK_PAUSE || vk == VK_SCROLL;
+}
+
 inline bool IsPureModifierOrLockVk(DWORD vk) {
     return IsShiftVk(vk) || IsAltVk(vk) || IsCtrlVk(vk) || IsWinVk(vk) ||
-           vk == VK_CAPITAL || vk == VK_NUMLOCK || vk == VK_SCROLL || vk == VK_APPS;
+           vk == VK_CAPITAL || vk == VK_NUMLOCK || vk == VK_SCROLL ||
+           vk == VK_PAUSE || vk == VK_APPS;
 }
 
 struct UwpCoreSearch {
@@ -175,6 +182,8 @@ struct InputHooks::Impl {
 
     bool win_space_chord = false;
     uint64_t last_key_caret_ms = 0;
+    uint64_t last_switcher_keydown_ms = 0;
+    DWORD last_switcher_keydown_vk = 0;
     uint64_t last_caret_event_ms = 0;
     uint64_t last_name_change_ms = 0;
 
@@ -228,7 +237,25 @@ LRESULT CALLBACK InputHooks::Impl::LowLevelKeyboardProc(int nCode, WPARAM wParam
 
             if (layout_chord) {
                 PostMessageW(self->target_hwnd, WM_APP_LAYOUT_CHANGE, 1, 0);
-            } else if (is_keydown && !IsPureModifierOrLockVk(vk)) {
+            } else if (IsSingleKeySwitcherVk(vk) && (is_keydown || is_keyup)) {
+                // Single-key switchers (Punto Switcher on Left/Right Ctrl, Shift,
+                // Alt, Win, Pause, Scroll Lock): fire immediately on keyup for
+                // tap-on-release switchers, and throttle keydown auto-repeat.
+                if (is_keyup) {
+                    if (vk == self->last_switcher_keydown_vk) {
+                        self->last_switcher_keydown_vk = 0;
+                    }
+                    PostMessageW(self->target_hwnd, WM_APP_LAYOUT_CHANGE, 1, 0);
+                } else {
+                    const uint64_t now = GetTickCount64();
+                    if (vk != self->last_switcher_keydown_vk ||
+                        now - self->last_switcher_keydown_ms >= kSwitcherKeyDownThrottleMs) {
+                        self->last_switcher_keydown_vk = vk;
+                        self->last_switcher_keydown_ms = now;
+                        PostMessageW(self->target_hwnd, WM_APP_LAYOUT_CHANGE, 1, 0);
+                    }
+                }
+            } else if ((is_keydown || is_keyup) && !IsPureModifierOrLockVk(vk)) {
                 const uint64_t now = GetTickCount64();
                 if (now - self->last_key_caret_ms >= kKeyCaretThrottleMs) {
                     self->last_key_caret_ms = now;
@@ -304,12 +331,14 @@ bool InputHooks::Start(HWND target_hwnd) {
         return false;
     }
 
-    impl_->target_hwnd         = target_hwnd;
-    impl_->win_space_chord     = false;
-    impl_->last_key_caret_ms   = 0;
-    impl_->last_caret_event_ms = 0;
-    impl_->last_name_change_ms = 0;
-    Impl::active               = impl_;
+    impl_->target_hwnd              = target_hwnd;
+    impl_->win_space_chord          = false;
+    impl_->last_key_caret_ms        = 0;
+    impl_->last_switcher_keydown_ms = 0;
+    impl_->last_switcher_keydown_vk = 0;
+    impl_->last_caret_event_ms      = 0;
+    impl_->last_name_change_ms      = 0;
+    Impl::active                    = impl_;
 
     impl_->kbd_hook = SetWindowsHookExW(
         WH_KEYBOARD_LL,
@@ -362,8 +391,10 @@ void InputHooks::Stop() {
     if (Impl::active == impl_) {
         Impl::active = nullptr;
     }
-    impl_->target_hwnd     = nullptr;
-    impl_->win_space_chord = false;
+    impl_->target_hwnd              = nullptr;
+    impl_->win_space_chord          = false;
+    impl_->last_switcher_keydown_ms = 0;
+    impl_->last_switcher_keydown_vk = 0;
 }
 
 HKL InputHooks::GetCurrentForegroundHkl(HWND* out_hwnd) const {

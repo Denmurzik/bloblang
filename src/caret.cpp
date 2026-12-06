@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 
 namespace bloblang {
 
@@ -15,8 +16,14 @@ namespace {
 
 constexpr LONG kMinCaretHeight = 2;
 constexpr LONG kMaxCaretHeight = 400;
+constexpr LONG kMinMsaaCaretHeight = 4;
+constexpr LONG kMaxMsaaCaretHeight = 200;
 constexpr LONG kMaxMsaaCaretWidth = 400;
 constexpr LONG kMinNormalizedWidth = 2;
+constexpr LONG kMinCompactInputWidth = 20;
+constexpr LONG kMinCompactInputHeight = 12;
+constexpr LONG kMaxCompactInputHeight = 160;
+constexpr LONG kMaxSafeCoord = 10000000;
 constexpr TEXTATTRIBUTEID kUiaIsReadOnlyAttributeId = 40015;  // UIA_IsReadOnlyAttributeId
 
 template <typename T>
@@ -173,30 +180,18 @@ bool ExtractBoundingRectRaw(IUIAutomationTextRange* range, RECT& out_rc) noexcep
     return true;
 }
 
-bool ExtractRectFromTextRange(IUIAutomationTextRange* range, RECT& out_rc) noexcept {
+bool ExtractCaretRectFromRange(IUIAutomationTextRange* range, RECT& out_rc) noexcept {
     if (range == nullptr) {
         return false;
     }
+
+    // (a) Direct bounding rectangle on the range.
     if (ExtractBoundingRectRaw(range, out_rc)) {
         return true;
     }
 
-    // Chrome/Edge/Electron/VS Code/Telegram/Win11 Notepad often return an empty
-    // bounding rectangle array for a degenerate caret range at end-of-line.
-    // Clone first so we never mutate the caller's range.
-    ComPtr<IUIAutomationTextRange> expanded;
-    if (SUCCEEDED(range->Clone(expanded.Put())) && expanded) {
-        if (SUCCEEDED(expanded->ExpandToEnclosingUnit(TextUnit_Character))) {
-            RECT char_rc{};
-            if (ExtractBoundingRectRaw(expanded.Get(), char_rc)) {
-                out_rc = RECT{char_rc.left, char_rc.top, char_rc.left + kMinNormalizedWidth, char_rc.bottom};
-                return true;
-            }
-        }
-    }
-
-    // If still empty (e.g. caret right after the last character on a line),
-    // inspect the immediately preceding character and place caret at its right edge.
+    // (b) End-of-line fix (Chrome/Edge/Electron/VS Code/Telegram/Win11 Notepad):
+    // step back one character on a clone and take the right edge of the preceding char.
     ComPtr<IUIAutomationTextRange> prev_char;
     if (SUCCEEDED(range->Clone(prev_char.Put())) && prev_char) {
         int moved = 0;
@@ -206,6 +201,21 @@ bool ExtractRectFromTextRange(IUIAutomationTextRange* range, RECT& out_rc) noexc
             RECT prev_rc{};
             if (ExtractBoundingRectRaw(prev_char.Get(), prev_rc)) {
                 RECT edge_rc{prev_rc.right, prev_rc.top, prev_rc.right + kMinNormalizedWidth, prev_rc.bottom};
+                if (NormalizeAndValidateCaretRect(edge_rc, false)) {
+                    out_rc = edge_rc;
+                    return true;
+                }
+            }
+        }
+    }
+
+    // (c) Start-of-line fix: expand a clone to the enclosing character and take its left edge.
+    ComPtr<IUIAutomationTextRange> expanded;
+    if (SUCCEEDED(range->Clone(expanded.Put())) && expanded) {
+        if (SUCCEEDED(expanded->ExpandToEnclosingUnit(TextUnit_Character))) {
+            RECT char_rc{};
+            if (ExtractBoundingRectRaw(expanded.Get(), char_rc)) {
+                RECT edge_rc{char_rc.left, char_rc.top, char_rc.left + kMinNormalizedWidth, char_rc.bottom};
                 if (NormalizeAndValidateCaretRect(edge_rc, false)) {
                     out_rc = edge_rc;
                     return true;
@@ -229,15 +239,21 @@ bool IsTextRangeReadOnly(IUIAutomationTextRange* range) noexcept {
     return is_ro;
 }
 
-bool TryWin32Caret(DWORD fg_tid, CaretResult& out, HWND& out_focus_hwnd) noexcept {
+bool TryWin32CaretOnThread(DWORD tid,
+                           CaretResult& out,
+                           HWND& out_focus_hwnd,
+                           HWND& out_caret_hwnd) noexcept {
     GUITHREADINFO gui{};
     gui.cbSize = sizeof(gui);
-    if (!GetGUIThreadInfo(fg_tid, &gui)) {
+    if (!GetGUIThreadInfo(tid, &gui)) {
         return false;
     }
 
-    if (gui.hwndFocus != nullptr && !IsOwnProcessWindow(gui.hwndFocus)) {
+    if (out_focus_hwnd == nullptr && gui.hwndFocus != nullptr && !IsOwnProcessWindow(gui.hwndFocus)) {
         out_focus_hwnd = gui.hwndFocus;
+    }
+    if (out_caret_hwnd == nullptr && gui.hwndCaret != nullptr && !IsOwnProcessWindow(gui.hwndCaret)) {
+        out_caret_hwnd = gui.hwndCaret;
     }
 
     if (gui.hwndCaret == nullptr || IsOwnProcessWindow(gui.hwndCaret)) {
@@ -269,6 +285,38 @@ bool TryWin32Caret(DWORD fg_tid, CaretResult& out, HWND& out_focus_hwnd) noexcep
     return true;
 }
 
+bool TryWin32Caret(HWND fg_hwnd,
+                   DWORD fg_tid,
+                   CaretResult& out,
+                   HWND& out_focus_hwnd,
+                   HWND& out_caret_hwnd) noexcept {
+    // 1. idThread = 0 queries the active foreground thread across attached/UWP/WinUI threads.
+    if (TryWin32CaretOnThread(0, out, out_focus_hwnd, out_caret_hwnd)) {
+        return true;
+    }
+
+    // 2. Fallback to the foreground window's thread directly.
+    if (fg_tid != 0 && TryWin32CaretOnThread(fg_tid, out, out_focus_hwnd, out_caret_hwnd)) {
+        return true;
+    }
+
+    // 3. Fallback to UWP ApplicationFrameWindow -> CoreWindow child thread.
+    if (fg_hwnd != nullptr) {
+        HWND core_hwnd = FindWindowExW(fg_hwnd, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
+        if (core_hwnd != nullptr && !IsOwnProcessWindow(core_hwnd)) {
+            DWORD core_pid = 0;
+            const DWORD core_tid = GetWindowThreadProcessId(core_hwnd, &core_pid);
+            if (core_tid != 0 && core_tid != fg_tid && core_pid != GetCurrentProcessId()) {
+                if (TryWin32CaretOnThread(core_tid, out, out_focus_hwnd, out_caret_hwnd)) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
 bool TryMsaaCaretOnWindow(HWND target_hwnd, CaretResult& out) noexcept {
     if (target_hwnd == nullptr || IsOwnProcessWindow(target_hwnd)) {
         return false;
@@ -296,7 +344,7 @@ bool TryMsaaCaretOnWindow(HWND target_hwnd, CaretResult& out) noexcept {
         return false;
     }
 
-    if (cy < kMinCaretHeight || cy > kMaxCaretHeight || cx < 0 || cx > kMaxMsaaCaretWidth) {
+    if (cy < kMinMsaaCaretHeight || cy > kMaxMsaaCaretHeight || cx < 0 || cx > kMaxMsaaCaretWidth) {
         return false;
     }
     if (x == 0 && y == 0 && cx == 0) {
@@ -314,6 +362,48 @@ bool TryMsaaCaretOnWindow(HWND target_hwnd, CaretResult& out) noexcept {
     out.source = CaretSource::Msaa;
     out.hwnd = target_hwnd;
     return true;
+}
+
+bool TryMsaaCaretMulti(HWND caret_hwnd,
+                       HWND focus_hwnd,
+                       HWND fg_hwnd,
+                       CaretResult& out) noexcept {
+    HWND chrome_child = nullptr;
+    HWND core_child = nullptr;
+    if (fg_hwnd != nullptr) {
+        chrome_child = FindWindowExW(fg_hwnd, nullptr, L"Chrome_RenderWidgetHostHWND", nullptr);
+        core_child = FindWindowExW(fg_hwnd, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
+    }
+
+    const HWND candidates[5] = {
+        caret_hwnd,
+        focus_hwnd,
+        fg_hwnd,
+        chrome_child,
+        core_child,
+    };
+
+    for (int i = 0; i < 5; ++i) {
+        const HWND h = candidates[i];
+        if (h == nullptr) {
+            continue;
+        }
+        bool seen = false;
+        for (int j = 0; j < i; ++j) {
+            if (candidates[j] == h) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) {
+            continue;
+        }
+        if (TryMsaaCaretOnWindow(h, out)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 struct UiaQueryResult {
@@ -350,7 +440,12 @@ UiaQueryResult QueryUiaFocusedElement(IUIAutomation* uia, HWND fallback_hwnd, bo
     CONTROLTYPEID ctrl_type = 0;
     elem->get_CurrentControlType(&ctrl_type);
     const bool is_edit_ctrl = (ctrl_type == UIA_EditControlTypeId);
+    const bool is_combobox_ctrl = (ctrl_type == UIA_ComboBoxControlTypeId);
     const bool is_doc_ctrl = (ctrl_type == UIA_DocumentControlTypeId);
+
+    BOOL kb_focusable = FALSE;
+    const bool is_keyboard_focusable =
+        SUCCEEDED(elem->get_CurrentIsKeyboardFocusable(&kb_focusable)) && (kb_focusable != FALSE);
 
     bool has_value_pattern = false;
     bool value_is_readonly = false;
@@ -386,7 +481,7 @@ UiaQueryResult QueryUiaFocusedElement(IUIAutomation* uia, HWND fallback_hwnd, bo
             caret_is_active = (is_active != FALSE);
             text_range_readonly = IsTextRangeReadOnly(caret_range.Get());
             if (need_rect) {
-                res.has_rect = ExtractRectFromTextRange(caret_range.Get(), res.rect);
+                res.has_rect = ExtractCaretRectFromRange(caret_range.Get(), res.rect);
             }
         }
     }
@@ -414,7 +509,7 @@ UiaQueryResult QueryUiaFocusedElement(IUIAutomation* uia, HWND fallback_hwnd, bo
                         if (!has_caret_range) {
                             text_range_readonly = IsTextRangeReadOnly(first_range.Get());
                         }
-                        res.has_rect = ExtractRectFromTextRange(first_range.Get(), res.rect);
+                        res.has_rect = ExtractCaretRectFromRange(first_range.Get(), res.rect);
                     }
                 }
             }
@@ -425,14 +520,46 @@ UiaQueryResult QueryUiaFocusedElement(IUIAutomation* uia, HWND fallback_hwnd, bo
         res.is_editable = false;
     } else if (text_range_readonly) {
         res.is_editable = false;
-    } else if (is_edit_ctrl) {
+    } else if (is_edit_ctrl || is_combobox_ctrl) {
         res.is_editable = true;
-    } else if (has_caret_range && caret_is_active) {
-        res.is_editable = true;
-    } else if (is_doc_ctrl && has_value_pattern && !value_is_readonly) {
+    } else if (is_doc_ctrl) {
+        res.is_editable = (has_caret_range && caret_is_active) ||
+                          (has_value_pattern && !value_is_readonly);
+    } else if ((has_caret_range && caret_is_active) ||
+               (has_value_pattern && !value_is_readonly && is_keyboard_focusable)) {
         res.is_editable = true;
     } else {
         res.is_editable = false;
+    }
+
+    // Empty-input element rect fallback for compact single/multi-line inputs
+    // (empty search bars, address bars, Telegram/Discord message boxes).
+    // Never applied to huge full-page Document containers (height > 160).
+    if (need_rect && res.is_editable && !res.has_rect &&
+        (is_edit_ctrl || is_combobox_ctrl || (has_value_pattern && !value_is_readonly))) {
+        RECT box{};
+        if (SUCCEEDED(elem->get_CurrentBoundingRectangle(&box))) {
+            if (std::abs(box.left) < kMaxSafeCoord && std::abs(box.top) < kMaxSafeCoord &&
+                std::abs(box.right) < kMaxSafeCoord && std::abs(box.bottom) < kMaxSafeCoord) {
+                const LONG width = box.right - box.left;
+                const LONG height = box.bottom - box.top;
+                if (width >= kMinCompactInputWidth &&
+                    height >= kMinCompactInputHeight &&
+                    height <= kMaxCompactInputHeight &&
+                    IsOnAnyMonitor(box)) {
+                    RECT synth{
+                        box.left + 10,
+                        box.top + 4,
+                        box.left + 12,
+                        std::min(box.bottom - 4, box.top + 28),
+                    };
+                    if (NormalizeAndValidateCaretRect(synth, false)) {
+                        res.rect = synth;
+                        res.has_rect = true;
+                    }
+                }
+            }
+        }
     }
 
     return res;
@@ -552,22 +679,23 @@ CaretResult CaretResolver::Resolve(bool allow_mouse_fallback) {
     }
 
     if (fg_hwnd != nullptr && fg_tid != 0 && !own_process) {
-        HWND focus_hwnd = fg_hwnd;
+        HWND focus_hwnd = nullptr;
+        HWND caret_hwnd = nullptr;
 
-        // Layer 1: Win32 GetGUIThreadInfo
-        if (TryWin32Caret(fg_tid, result, focus_hwnd)) {
+        // Layer 1: Win32 GetGUIThreadInfo (0 -> fg_tid -> CoreWindow child thread)
+        if (TryWin32Caret(fg_hwnd, fg_tid, result, focus_hwnd, caret_hwnd)) {
+            return result;
+        }
+        if (focus_hwnd == nullptr) {
+            focus_hwnd = fg_hwnd;
+        }
+
+        // Layer 2: Multi-HWND MSAA OBJID_CARET probe
+        if (TryMsaaCaretMulti(caret_hwnd, focus_hwnd, fg_hwnd, result)) {
             return result;
         }
 
-        // Layer 2: MSAA OBJID_CARET
-        if (TryMsaaCaretOnWindow(focus_hwnd, result)) {
-            return result;
-        }
-        if (focus_hwnd != fg_hwnd && TryMsaaCaretOnWindow(fg_hwnd, result)) {
-            return result;
-        }
-
-        // Layer 3: UI Automation (TextPattern2 -> TextPattern)
+        // Layer 3: UI Automation (TextPattern2 -> TextPattern -> compact empty-input fallback)
         if (impl_ != nullptr && impl_->uia) {
             const UiaQueryResult uia_res =
                 QueryUiaFocusedElement(impl_->uia.Get(), focus_hwnd, true);
@@ -610,19 +738,20 @@ bool CaretResolver::IsForegroundEditable() {
         return false;
     }
 
-    HWND focus_hwnd = fg_hwnd;
+    HWND focus_hwnd = nullptr;
+    HWND caret_hwnd = nullptr;
     CaretResult dummy{};
 
     // Layer 1: Win32 caret present
-    if (TryWin32Caret(fg_tid, dummy, focus_hwnd)) {
+    if (TryWin32Caret(fg_hwnd, fg_tid, dummy, focus_hwnd, caret_hwnd)) {
         return true;
+    }
+    if (focus_hwnd == nullptr) {
+        focus_hwnd = fg_hwnd;
     }
 
-    // Layer 2: MSAA caret present
-    if (TryMsaaCaretOnWindow(focus_hwnd, dummy)) {
-        return true;
-    }
-    if (focus_hwnd != fg_hwnd && TryMsaaCaretOnWindow(fg_hwnd, dummy)) {
+    // Layer 2: Multi-HWND MSAA caret present
+    if (TryMsaaCaretMulti(caret_hwnd, focus_hwnd, fg_hwnd, dummy)) {
         return true;
     }
 

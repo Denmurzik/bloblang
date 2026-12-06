@@ -19,6 +19,8 @@ inline constexpr wchar_t kAppName[]             = L"BlobLang";
 inline constexpr wchar_t kSingleInstanceMutex[] = L"Local\\BlobLang_SingleInstance_Mutex";
 inline constexpr wchar_t kAutostartRegValue[]   = L"BlobLang";
 inline constexpr wchar_t kConfigFileName[]      = L"config.toml";
+inline constexpr wchar_t kOwnerWindowClass[]    = L"BlobLangOwnerWindow";
+inline constexpr wchar_t kRestoreTrayMsgName[]  = L"BlobLang_RestoreTray";
 
 struct ColorRgba {
     uint8_t r = 0;
@@ -49,6 +51,7 @@ struct Config {
     bool show_on_focus      = true;
     bool show_caps_lock     = true;
     bool mouse_fallback     = true;
+    bool show_tray_icon     = true;
     bool use_theme_accent   = true;
     std::wstring custom_accent_hex;
     std::unordered_map<uint16_t, std::wstring> custom_labels;
@@ -100,6 +103,7 @@ enum TrayCommand : UINT {
     IDM_OPEN_CONFIG    = 1005,
     IDM_RELOAD_CONFIG  = 1006,
     IDM_EXIT           = 1007,
+    IDM_HIDE_TRAY      = 1008,
 };
 
 }  // namespace bloblang

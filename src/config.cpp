@@ -561,6 +561,8 @@ Config ParseConfigToml(std::string_view utf8_toml) {
                 cfg.show_caps_lock = bv;
             } else if (key == "mouse_fallback" && ParseBoolValue(val, bv)) {
                 cfg.mouse_fallback = bv;
+            } else if (key == "show_tray_icon" && ParseBoolValue(val, bv)) {
+                cfg.show_tray_icon = bv;
             } else if (key == "use_theme_accent" && ParseBoolValue(val, bv)) {
                 cfg.use_theme_accent = bv;
             } else if (key == "custom_accent_hex" && ParseTomlString(val, sv)) {
@@ -603,6 +605,8 @@ std::string SerializeConfigToml(const Config& cfg) {
     out += std::string("show_on_focus = ") + (cfg.show_on_focus ? "true" : "false") + "\n";
     out += std::string("show_caps_lock = ") + (cfg.show_caps_lock ? "true" : "false") + "\n";
     out += std::string("mouse_fallback = ") + (cfg.mouse_fallback ? "true" : "false") + "\n";
+    out += "# Set to false to hide the tray icon (re-launch BlobLang.exe to restore it)\n";
+    out += std::string("show_tray_icon = ") + (cfg.show_tray_icon ? "true" : "false") + "\n";
     out += "\n# Theme\n";
     out += std::string("use_theme_accent = ") + (cfg.use_theme_accent ? "true" : "false") + "\n";
     out += "custom_accent_hex = " + EscapeTomlString(WideToUtf8(cfg.custom_accent_hex)) + "\n";
