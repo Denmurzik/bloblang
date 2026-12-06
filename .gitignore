@@ -1,0 +1,17 @@
+# Build outputs & binaries
+build/
+*.exe
+*.o
+*.obj
+*.res
+*.pdb
+
+# Runtime & logs
+config.toml
+*.log
+*.tmp
+
+# IDEs & scratch
+.vs/
+.vscode/
+scratch/
