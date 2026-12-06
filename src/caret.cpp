@@ -443,10 +443,6 @@ UiaQueryResult QueryUiaFocusedElement(IUIAutomation* uia, HWND fallback_hwnd, bo
     const bool is_combobox_ctrl = (ctrl_type == UIA_ComboBoxControlTypeId);
     const bool is_doc_ctrl = (ctrl_type == UIA_DocumentControlTypeId);
 
-    BOOL kb_focusable = FALSE;
-    const bool is_keyboard_focusable =
-        SUCCEEDED(elem->get_CurrentIsKeyboardFocusable(&kb_focusable)) && (kb_focusable != FALSE);
-
     bool has_value_pattern = false;
     bool value_is_readonly = false;
     {
@@ -520,23 +516,24 @@ UiaQueryResult QueryUiaFocusedElement(IUIAutomation* uia, HWND fallback_hwnd, bo
         res.is_editable = false;
     } else if (text_range_readonly) {
         res.is_editable = false;
-    } else if (is_edit_ctrl || is_combobox_ctrl) {
+    } else if (is_edit_ctrl) {
         res.is_editable = true;
+    } else if (is_combobox_ctrl) {
+        res.is_editable = (has_value_pattern && !value_is_readonly) ||
+                          (has_caret_range && caret_is_active);
     } else if (is_doc_ctrl) {
         res.is_editable = (has_caret_range && caret_is_active) ||
                           (has_value_pattern && !value_is_readonly);
-    } else if ((has_caret_range && caret_is_active) ||
-               (has_value_pattern && !value_is_readonly && is_keyboard_focusable)) {
+    } else if (has_caret_range && caret_is_active) {
         res.is_editable = true;
     } else {
         res.is_editable = false;
     }
 
-    // Empty-input element rect fallback for compact single/multi-line inputs
-    // (empty search bars, address bars, Telegram/Discord message boxes).
-    // Never applied to huge full-page Document containers (height > 160).
+    // Empty-input element rect fallback ONLY for compact Edit or editable ComboBox controls
+    // (empty search bars, address bars). Never applied to ListItem/TreeItem/Custom/Document.
     if (need_rect && res.is_editable && !res.has_rect &&
-        (is_edit_ctrl || is_combobox_ctrl || (has_value_pattern && !value_is_readonly))) {
+        (is_edit_ctrl || is_combobox_ctrl)) {
         RECT box{};
         if (SUCCEEDED(elem->get_CurrentBoundingRectangle(&box))) {
             if (std::abs(box.left) < kMaxSafeCoord && std::abs(box.top) < kMaxSafeCoord &&

@@ -167,8 +167,7 @@ private:
                 return 0;
 
             case WM_APP_FOCUS_CHANGE:
-                ArmLayoutWatch();
-                SetTimer(hwnd_, IDT_FOCUS_DEBOUNCE, 45, nullptr);
+                OnFocusChangeMsg(wParam, lParam);
                 return 0;
 
             case WM_APP_CARET_MOVED:
@@ -267,12 +266,118 @@ private:
         SetTimer(hwnd_, IDT_CAPS_RETURN, static_cast<UINT>(total_ms), nullptr);
     }
 
+    static HWND ResolveRootWindow(HWND hwnd) {
+        if (hwnd != nullptr) {
+            if (HWND root = GetAncestor(hwnd, GA_ROOT)) {
+                return root;
+            }
+            return hwnd;
+        }
+        return GetForegroundWindow();
+    }
+
+    void ClearPillAnchor() {
+        pill_anchor_hwnd_       = nullptr;
+        pill_anchor_root_hwnd_  = nullptr;
+        pill_anchored_to_caret_ = false;
+    }
+
+    void SetPillAnchor(const CaretResult& res) {
+        pill_anchor_hwnd_       = res.hwnd;
+        pill_anchor_root_hwnd_  = ResolveRootWindow(res.hwnd);
+        pill_anchored_to_caret_ = (res.source != CaretSource::MouseFallback);
+    }
+
+    void ShowPill(const PillContent& content, const CaretResult& res, bool persistent) {
+        renderer_.ShowAt(content, res.rect, persistent);
+        SetPillAnchor(res);
+        EnsureAnimTimer();
+    }
+
+    void HidePillSoft() {
+        renderer_.Hide(false);
+        if (!renderer_.IsVisible()) {
+            StopAnimTimer();
+            ClearPillAnchor();
+        } else {
+            EnsureAnimTimer();
+        }
+    }
+
+    void HidePillImmediate() {
+        if (hwnd_) {
+            KillTimer(hwnd_, IDT_CAPS_RETURN);
+        }
+        persistent_caps_active_ = false;
+        renderer_.Hide(true);
+        StopAnimTimer();
+        ClearPillAnchor();
+        last_editable_hwnd_  = nullptr;
+        has_last_focus_rect_ = false;
+    }
+
+    void OnFocusChangeMsg(WPARAM wParam, LPARAM lParam) {
+        const HWND event_hwnd = reinterpret_cast<HWND>(wParam);
+        const DWORD event     = static_cast<DWORD>(lParam);
+
+        if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY) {
+            if (renderer_.IsVisible() && pill_anchored_to_caret_) {
+                const bool anchor_gone =
+                    (event_hwnd != nullptr &&
+                     (event_hwnd == pill_anchor_hwnd_ || event_hwnd == pill_anchor_root_hwnd_)) ||
+                    (pill_anchor_root_hwnd_ != nullptr &&
+                     (!IsWindow(pill_anchor_root_hwnd_) || !IsWindowVisible(pill_anchor_root_hwnd_)));
+                if (anchor_gone) {
+                    HidePillImmediate();
+                }
+            }
+            return;
+        }
+
+        if (event == EVENT_SYSTEM_FOREGROUND) {
+            if (renderer_.IsVisible() && pill_anchored_to_caret_) {
+                const HWND new_root = ResolveRootWindow(event_hwnd);
+                const bool old_gone = pill_anchor_root_hwnd_ != nullptr &&
+                                      (!IsWindow(pill_anchor_root_hwnd_) ||
+                                       !IsWindowVisible(pill_anchor_root_hwnd_));
+                if (old_gone) {
+                    HidePillImmediate();
+                } else if (pill_anchor_root_hwnd_ != nullptr && new_root != pill_anchor_root_hwnd_) {
+                    if (hwnd_) {
+                        KillTimer(hwnd_, IDT_CAPS_RETURN);
+                    }
+                    persistent_caps_active_ = false;
+                    ClearPillAnchor();
+                    HidePillSoft();
+                }
+            }
+        }
+
+        ArmLayoutWatch();
+        SetTimer(hwnd_, IDT_FOCUS_DEBOUNCE, 45, nullptr);
+    }
+
+    void OnAnimTick() {
+        if (renderer_.IsVisible() && pill_anchored_to_caret_ && pill_anchor_root_hwnd_ != nullptr) {
+            if (!IsWindow(pill_anchor_root_hwnd_) ||
+                !IsWindowVisible(pill_anchor_root_hwnd_) ||
+                GetForegroundWindow() != pill_anchor_root_hwnd_) {
+                HidePillImmediate();
+                return;
+            }
+        }
+        if (!renderer_.TickAnimation(GetTickCount64())) {
+            StopAnimTimer();
+            if (!renderer_.IsVisible()) {
+                ClearPillAnchor();
+            }
+        }
+    }
+
     void OnTimer(UINT_PTR timer_id) {
         switch (timer_id) {
             case IDT_ANIM:
-                if (!renderer_.TickAnimation(GetTickCount64())) {
-                    StopAnimTimer();
-                }
+                OnAnimTick();
                 break;
 
             case IDT_LAYOUT_POLL:
@@ -368,8 +473,7 @@ private:
             KillTimer(hwnd_, IDT_CAPS_RETURN);
             persistent_caps_active_ = false;
             const bool was_visible  = renderer_.IsVisible();
-            renderer_.ShowAt(PillContent{PillKind::Layout, current_label_}, res.rect, false);
-            EnsureAnimTimer();
+            ShowPill(PillContent{PillKind::Layout, current_label_}, res, false);
 
             if (res.is_editable) {
                 last_editable_hwnd_  = res.hwnd ? res.hwnd : fg;
@@ -397,18 +501,15 @@ private:
                 last_editable_hwnd_     = res.hwnd;
                 last_focus_rect_        = res.rect;
                 has_last_focus_rect_    = true;
-                renderer_.ShowAt(PillContent{PillKind::CapsLock, L""}, res.rect, true);
-                EnsureAnimTimer();
+                ShowPill(PillContent{PillKind::CapsLock, L""}, res, true);
             } else if (res.valid) {
                 persistent_caps_active_ = false;
-                renderer_.ShowAt(PillContent{PillKind::CapsLock, L""}, res.rect, false);
-                EnsureAnimTimer();
+                ShowPill(PillContent{PillKind::CapsLock, L""}, res, false);
             }
         } else {
             persistent_caps_active_ = false;
             if (renderer_.IsVisible() && renderer_.CurrentContent().kind == PillKind::CapsLock) {
-                renderer_.Hide(false);
-                EnsureAnimTimer();
+                HidePillSoft();
             }
         }
     }
@@ -423,8 +524,7 @@ private:
             last_editable_hwnd_     = res.hwnd;
             last_focus_rect_        = res.rect;
             has_last_focus_rect_    = true;
-            renderer_.ShowAt(PillContent{PillKind::CapsLock, L""}, res.rect, true);
-            EnsureAnimTimer();
+            ShowPill(PillContent{PillKind::CapsLock, L""}, res, true);
         }
     }
 
@@ -459,8 +559,7 @@ private:
                 last_focus_rect_        = res.rect;
                 has_last_focus_rect_    = true;
                 const bool was_visible  = renderer_.IsVisible();
-                renderer_.ShowAt(PillContent{PillKind::Layout, current_label_}, res.rect, false);
-                EnsureAnimTimer();
+                ShowPill(PillContent{PillKind::Layout, current_label_}, res, false);
                 if (caps_on) {
                     ArmCapsReturnTimer(was_visible);
                 }
@@ -470,8 +569,7 @@ private:
                 last_editable_hwnd_     = target_hwnd;
                 last_focus_rect_        = res.rect;
                 has_last_focus_rect_    = true;
-                renderer_.ShowAt(PillContent{PillKind::CapsLock, L""}, res.rect, true);
-                EnsureAnimTimer();
+                ShowPill(PillContent{PillKind::CapsLock, L""}, res, true);
             } else if (cfg_.show_on_focus) {
                 const bool moved_far = !has_last_focus_rect_ ||
                     std::abs(res.rect.left - last_focus_rect_.left) > kFocusMoveThresholdPx ||
@@ -480,16 +578,17 @@ private:
                     last_editable_hwnd_  = target_hwnd;
                     last_focus_rect_     = res.rect;
                     has_last_focus_rect_ = true;
-                    renderer_.ShowAt(PillContent{PillKind::Layout, current_label_}, res.rect, false);
-                    EnsureAnimTimer();
+                    ShowPill(PillContent{PillKind::Layout, current_label_}, res, false);
                 }
             }
         } else {
             KillTimer(hwnd_, IDT_CAPS_RETURN);
-            if (persistent_caps_active_) {
+            if (pill_anchored_to_caret_ || persistent_caps_active_) {
                 persistent_caps_active_ = false;
-                renderer_.Hide(false);
-                EnsureAnimTimer();
+                ClearPillAnchor();
+                if (renderer_.IsVisible()) {
+                    HidePillSoft();
+                }
             }
             last_editable_hwnd_  = nullptr;
             has_last_focus_rect_ = false;
@@ -509,8 +608,8 @@ private:
             has_last_focus_rect_ = true;
         } else if (persistent_caps_active_ && !caret_.IsForegroundEditable()) {
             persistent_caps_active_ = false;
-            renderer_.Hide(false);
-            EnsureAnimTimer();
+            ClearPillAnchor();
+            HidePillSoft();
         }
     }
 
@@ -542,8 +641,7 @@ private:
             KillTimer(hwnd_, IDT_CAPS_RETURN);
             persistent_caps_active_ = false;
             if (renderer_.IsVisible() && renderer_.CurrentContent().kind == PillKind::CapsLock) {
-                renderer_.Hide(false);
-                EnsureAnimTimer();
+                HidePillSoft();
             }
         }
     }
@@ -564,10 +662,7 @@ private:
             case IDM_PAUSE:
                 paused_ = !paused_;
                 if (paused_) {
-                    KillTimer(hwnd_, IDT_CAPS_RETURN);
-                    persistent_caps_active_ = false;
-                    renderer_.Hide(true);
-                    StopAnimTimer();
+                    HidePillImmediate();
                 }
                 if (cfg_.show_tray_icon) {
                     tray_.UpdateVisual(theme_, current_label_, paused_);
@@ -587,8 +682,7 @@ private:
                     persistent_caps_active_ = false;
                     if (renderer_.IsVisible() &&
                         renderer_.CurrentContent().kind == PillKind::CapsLock) {
-                        renderer_.Hide(false);
-                        EnsureAnimTimer();
+                        HidePillSoft();
                     }
                 } else if (!paused_ && hooks_.IsCapsLockOn()) {
                     SetTimer(hwnd_, IDT_CAPS_CHECK, 20, nullptr);
@@ -653,6 +747,10 @@ private:
     HWND last_editable_hwnd_  = nullptr;
     RECT last_focus_rect_{};
     bool has_last_focus_rect_ = false;
+
+    HWND pill_anchor_hwnd_      = nullptr;
+    HWND pill_anchor_root_hwnd_ = nullptr;
+    bool pill_anchored_to_caret_ = false;
 };
 
 }  // namespace

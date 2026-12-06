@@ -178,6 +178,8 @@ struct InputHooks::Impl {
     HHOOK kbd_hook = nullptr;
     HWINEVENTHOOK hook_foreground = nullptr;
     HWINEVENTHOOK hook_focus = nullptr;
+    HWINEVENTHOOK hook_destroy = nullptr;
+    HWINEVENTHOOK hook_hide = nullptr;
     HWINEVENTHOOK hook_object = nullptr;
 
     bool win_space_chord = false;
@@ -272,7 +274,7 @@ void CALLBACK InputHooks::Impl::WinEventProc(HWINEVENTHOOK /*hook*/,
                                              DWORD event,
                                              HWND hwnd,
                                              LONG idObject,
-                                             LONG /*idChild*/,
+                                             LONG idChild,
                                              DWORD /*eventThread*/,
                                              DWORD /*eventTime*/) {
     Impl* self = active;
@@ -287,6 +289,16 @@ void CALLBACK InputHooks::Impl::WinEventProc(HWINEVENTHOOK /*hook*/,
                          WM_APP_FOCUS_CHANGE,
                          reinterpret_cast<WPARAM>(hwnd),
                          static_cast<LPARAM>(event));
+            break;
+        }
+        case EVENT_OBJECT_HIDE:
+        case EVENT_OBJECT_DESTROY: {
+            if (idObject == OBJID_WINDOW && idChild == CHILDID_SELF && hwnd != nullptr) {
+                PostMessageW(self->target_hwnd,
+                             WM_APP_FOCUS_CHANGE,
+                             reinterpret_cast<WPARAM>(hwnd),
+                             static_cast<LPARAM>(event));
+            }
             break;
         }
         case EVENT_OBJECT_LOCATIONCHANGE: {
@@ -353,6 +365,12 @@ bool InputHooks::Start(HWND target_hwnd) {
     impl_->hook_focus = SetWinEventHook(
         EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS,
         nullptr, &Impl::WinEventProc, 0, 0, kFlags);
+    impl_->hook_destroy = SetWinEventHook(
+        EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY,
+        nullptr, &Impl::WinEventProc, 0, 0, kFlags);
+    impl_->hook_hide = SetWinEventHook(
+        EVENT_OBJECT_HIDE, EVENT_OBJECT_HIDE,
+        nullptr, &Impl::WinEventProc, 0, 0, kFlags);
     impl_->hook_object = SetWinEventHook(
         EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE,
         nullptr, &Impl::WinEventProc, 0, 0, kFlags);
@@ -360,6 +378,8 @@ bool InputHooks::Start(HWND target_hwnd) {
     if (impl_->kbd_hook == nullptr ||
         impl_->hook_foreground == nullptr ||
         impl_->hook_focus == nullptr ||
+        impl_->hook_destroy == nullptr ||
+        impl_->hook_hide == nullptr ||
         impl_->hook_object == nullptr) {
         Stop();
         return false;
@@ -383,6 +403,14 @@ void InputHooks::Stop() {
     if (impl_->hook_focus != nullptr) {
         UnhookWinEvent(impl_->hook_focus);
         impl_->hook_focus = nullptr;
+    }
+    if (impl_->hook_destroy != nullptr) {
+        UnhookWinEvent(impl_->hook_destroy);
+        impl_->hook_destroy = nullptr;
+    }
+    if (impl_->hook_hide != nullptr) {
+        UnhookWinEvent(impl_->hook_hide);
+        impl_->hook_hide = nullptr;
     }
     if (impl_->hook_object != nullptr) {
         UnhookWinEvent(impl_->hook_object);
